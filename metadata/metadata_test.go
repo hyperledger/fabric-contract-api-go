@@ -283,10 +283,16 @@ func TestCompileSchemas(t *testing.T) {
 
 func TestValidateUncompiled(t *testing.T) {
 	param := ParameterMetadata{Name: "param", Schema: spec.StringProperty()}
-	require.NoError(t, param.Validate(reflect.TypeOf(1), "1", 1), "should not validate parameter when schema not compiled")
+	require.EqualError(t, param.Validate(reflect.TypeOf("a"), "a", "a"), "cannot validate parameter param. Schema has not been compiled", "should error validating parameter when schema not compiled")
 
 	returns := ReturnMetadata{Schema: spec.StringProperty()}
-	require.NoError(t, returns.Validate(reflect.TypeOf(1), "1", 1), "should not validate return when schema not compiled")
+	require.EqualError(t, returns.Validate(reflect.TypeOf("a"), "a", "a"), "cannot validate return value. Schema has not been compiled", "should error validating return when schema not compiled")
+
+	noSchemaParam := ParameterMetadata{Name: "param"}
+	require.NoError(t, noSchemaParam.Validate(reflect.TypeOf(1), "1", 1), "should not validate parameter without schema")
+
+	noSchemaReturn := ReturnMetadata{}
+	require.NoError(t, noSchemaReturn.Validate(reflect.TypeOf(1), "1", 1), "should not validate return without schema")
 }
 
 type validatable interface {

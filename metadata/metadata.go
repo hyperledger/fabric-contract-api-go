@@ -73,8 +73,13 @@ type ParameterMetadata struct {
 
 // Validate checks a parameter value against the parameter's schema. The typ is the Go type of the value, stringValue is
 // its serialized string form, and value is the value itself. The schema must first have been compiled using
-// ContractChaincodeMetadata.CompileSchemas; if it has not, no validation is performed and nil is returned.
+// ContractChaincodeMetadata.CompileSchemas; if it has not, an error is returned. If there is no schema, no validation
+// is performed and nil is returned.
 func (pm *ParameterMetadata) Validate(typ reflect.Type, stringValue string, value any) error {
+	if pm.validator == nil && pm.Schema != nil {
+		return fmt.Errorf("cannot validate parameter %s. Schema has not been compiled", pm.Name)
+	}
+
 	return pm.validator.Validate(typ, stringValue, value)
 }
 
@@ -86,8 +91,13 @@ type ReturnMetadata struct {
 
 // Validate checks a return value against the return schema. The typ is the Go type of the value, stringValue is its
 // serialized string form, and value is the value itself. The schema must first have been compiled using
-// ContractChaincodeMetadata.CompileSchemas; if it has not, no validation is performed and nil is returned.
+// ContractChaincodeMetadata.CompileSchemas; if it has not, an error is returned. If there is no schema, no validation
+// is performed and nil is returned.
 func (rm *ReturnMetadata) Validate(typ reflect.Type, stringValue string, value any) error {
+	if rm.validator == nil && rm.Schema != nil {
+		return errors.New("cannot validate return value. Schema has not been compiled")
+	}
+
 	return rm.validator.Validate(typ, stringValue, value)
 }
 
