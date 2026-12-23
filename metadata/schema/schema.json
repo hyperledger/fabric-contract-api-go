@@ -128,7 +128,8 @@
             ],
             "properties": {
                 "properties": {
-                    "^.*$": {
+                    "type": "object",
+                    "additionalProperties": {
                         "$ref": "#/$defs/schema"
                     }
                 },

@@ -387,6 +387,43 @@ func TestValidateAgainstSchema(t *testing.T) {
 		err = ValidateAgainstSchema(metadata)
 		require.NoError(t, err, "should not error for valid metadata")
 	})
+
+	t.Run("Valid component property schema", func(t *testing.T) {
+		metadata, err := ReadMetadataFile()
+		require.NoError(t, err)
+
+		metadata.Components.Schemas = map[string]ObjectMetadata{
+			"Asset": {
+				ID: "Asset",
+				Properties: map[string]spec.Schema{
+					"name":  *spec.StringProperty(),
+					"owner": *spec.RefSchema("Owner"),
+				},
+			},
+		}
+
+		err = ValidateAgainstSchema(metadata)
+		require.NoError(t, err, "should not error for valid component property schema")
+	})
+
+	t.Run("Error on invalid component property schema", func(t *testing.T) {
+		metadata, err := ReadMetadataFile()
+		require.NoError(t, err)
+
+		invalidLength := int64(-1)
+		metadata.Components.Schemas = map[string]ObjectMetadata{
+			"Asset": {
+				ID: "Asset",
+				Properties: map[string]spec.Schema{
+					"name": {SchemaProps: spec.SchemaProps{MinLength: &invalidLength}},
+				},
+			},
+		}
+
+		err = ValidateAgainstSchema(metadata)
+		require.ErrorContains(t, err, "cannot use metadata. Metadata did not match schema:", "should error for invalid component property schema")
+		require.ErrorContains(t, err, "components/schemas/Asset/properties/name/minLength", "should report location of invalid component property schema")
+	})
 }
 
 func fakeOS(t *testing.T, fake osInterface) {
