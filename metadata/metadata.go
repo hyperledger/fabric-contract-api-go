@@ -216,6 +216,10 @@ func (ccm *ContractChaincodeMetadata) Append(source ContractChaincodeMetadata) {
 
 func compileTransaction(tx TransactionMetadata, contractName string, compiler *schema.Compiler) (TransactionMetadata, error) {
 	for paramIdx, param := range tx.Parameters {
+		if param.Schema == nil {
+			continue
+		}
+
 		validator, err := compiler.Compile(param.Name, param.Schema)
 		if err != nil {
 			return tx, fmt.Errorf("error compiling schema for %s [%s]. %s schema invalid. %s", contractName, tx.Name, param.Name, err.Error())

@@ -279,6 +279,20 @@ func TestCompileSchemas(t *testing.T) {
 	validateWithSchemaValidator(t, "goodParam1", make(map[string]any), &ccm.Contracts["someContract"].Transactions[0].Parameters[0])
 	validateWithSchemaValidator(t, "goodParam2", "abc", &ccm.Contracts["someContract"].Transactions[0].Parameters[1])
 	assert.Nil(t, ccm.Contracts["someContract"].Transactions[0].Returns.validator, "should set validator nil on no return")
+
+	nilParameter := ParameterMetadata{
+		Name:   "nilParam",
+		Schema: nil,
+	}
+	someTransaction.Returns = goodReturn
+	someTransaction.Parameters = []ParameterMetadata{nilParameter, goodParameter2}
+	someContract.Transactions[0] = someTransaction
+	ccm.Contracts["someContract"] = someContract
+	err = ccm.CompileSchemas()
+	require.NoError(t, err, "should not error on good metadata when parameter schema is nil")
+	assert.Nil(t, ccm.Contracts["someContract"].Transactions[0].Parameters[0].validator, "should set validator nil on parameter with no schema")
+	require.NoError(t, ccm.Contracts["someContract"].Transactions[0].Parameters[0].Validate(reflect.TypeOf(1), "1", 1), "should not validate parameter with no schema")
+	validateWithSchemaValidator(t, "goodParam2", "abc", &ccm.Contracts["someContract"].Transactions[0].Parameters[1])
 }
 
 func TestValidateUncompiled(t *testing.T) {
