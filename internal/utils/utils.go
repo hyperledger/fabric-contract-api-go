@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
@@ -58,11 +59,54 @@ func leafErrorMessages(valErr *jsonschema.ValidationError, msgs []string) []stri
 		return append(msgs, location+": "+valErr.ErrorKind.LocalizedString(errorPrinter))
 	}
 
-	for _, cause := range valErr.Causes {
+	causes := valErr.Causes
+	switch valErr.ErrorKind.(type) {
+	case *kind.AnyOf, *kind.OneOf:
+		causes = closestAlternatives(causes)
+	}
+
+	for _, cause := range causes {
 		msgs = leafErrorMessages(cause, msgs)
 	}
 
 	return msgs
+}
+
+// closestAlternatives selects, from the failed alternatives of an anyOf or oneOf, those that most closely matched the
+// instance. Reporting errors from every alternative is misleading, since only one of them needs to be satisfied.
+// Alternatives whose errors are deepest within the instance matched furthest before failing; of those, the ones with
+// the fewest errors are closest to matching. All alternatives that are equally close are returned.
+func closestAlternatives(causes []*jsonschema.ValidationError) []*jsonschema.ValidationError {
+	var closest []*jsonschema.ValidationError
+	bestDepth, bestCount := -1, 0
+
+	for _, cause := range causes {
+		depth, count := leafErrorStats(cause)
+		if depth > bestDepth || (depth == bestDepth && count < bestCount) {
+			closest = closest[:0]
+			bestDepth, bestCount = depth, count
+		}
+		if depth == bestDepth && count == bestCount {
+			closest = append(closest, cause)
+		}
+	}
+
+	return closest
+}
+
+// leafErrorStats returns the maximum instance location depth and the number of leaf errors in a validation error tree.
+func leafErrorStats(valErr *jsonschema.ValidationError) (depth int, count int) {
+	if len(valErr.Causes) == 0 {
+		return len(valErr.InstanceLocation), 1
+	}
+
+	for _, cause := range valErr.Causes {
+		causeDepth, causeCount := leafErrorStats(cause)
+		depth = max(depth, causeDepth)
+		count += causeCount
+	}
+
+	return depth, count
 }
 
 // StringInSlice returns whether string exists in string slice

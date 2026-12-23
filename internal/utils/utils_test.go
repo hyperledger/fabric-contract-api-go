@@ -84,6 +84,59 @@ func TestValidateErrorsToString(t *testing.T) {
 	assert.Equal(t, "1. home: missing property 'street'", ValidateErrorsToString(valErr3))
 }
 
+func TestValidateErrorsToStringAlternatives(t *testing.T) {
+	c := jsonschema.NewCompiler()
+	_ = c.AddResource("person.json", map[string]any{
+		"type":     "object",
+		"required": []any{"name"},
+		"properties": map[string]any{
+			"name": map[string]any{"type": "string"},
+			"age":  map[string]any{"type": "integer"},
+		},
+	})
+	_ = c.AddResource("reference.json", map[string]any{
+		"type":                 "object",
+		"required":             []any{"$ref"},
+		"properties":           map[string]any{"$ref": map[string]any{"type": "string"}},
+		"additionalProperties": false,
+	})
+
+	for _, keyword := range []string{"oneOf", "anyOf"} {
+		t.Run(keyword, func(t *testing.T) {
+			resource := keyword + ".json"
+			_ = c.AddResource(resource, map[string]any{
+				keyword: []any{
+					map[string]any{"$ref": "reference.json"},
+					map[string]any{"$ref": "person.json"},
+				},
+			})
+			sch, err := c.Compile(resource)
+			require.NoError(t, err)
+
+			// Only errors from the alternative with the deepest errors are reported
+			valErr := sch.Validate(map[string]any{"name": "Alice", "age": "old"})
+			assert.Equal(t, "1. age: got string, want integer", ValidateErrorsToString(valErr))
+
+			// At equal depth, only errors from the alternative with the fewest errors are reported
+			valErr = sch.Validate(map[string]any{"age": 1})
+			assert.Equal(t, "1. (root): missing property 'name'", ValidateErrorsToString(valErr))
+		})
+	}
+
+	// Errors from all equally close alternatives are reported
+	_ = c.AddResource("scalar.json", map[string]any{
+		"oneOf": []any{
+			map[string]any{"type": "string"},
+			map[string]any{"type": "number"},
+		},
+	})
+	sch, err := c.Compile("scalar.json")
+	require.NoError(t, err)
+
+	valErr := sch.Validate(true)
+	assert.Equal(t, "1. (root): got boolean, want number\n2. (root): got boolean, want string", ValidateErrorsToString(valErr))
+}
+
 func TestStringInSlice(t *testing.T) {
 	slice := []string{"word", "another word"}
 
