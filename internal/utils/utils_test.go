@@ -137,6 +137,16 @@ func TestValidateErrorsToStringAlternatives(t *testing.T) {
 	assert.Equal(t, "1. (root): got boolean, want number\n2. (root): got boolean, want string", ValidateErrorsToString(valErr))
 }
 
+func TestValidateErrorsToStringNumbers(t *testing.T) {
+	c := jsonschema.NewCompiler()
+	_ = c.AddResource("schema.json", map[string]any{"maximum": 10})
+	sch, err := c.Compile("schema.json")
+	require.NoError(t, err)
+
+	valErr := sch.Validate(12345)
+	assert.Equal(t, "1. (root): maximum: got 12345, want 10", ValidateErrorsToString(valErr))
+}
+
 func TestStringInSlice(t *testing.T) {
 	slice := []string{"word", "another word"}
 

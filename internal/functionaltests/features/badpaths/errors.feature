@@ -56,7 +56,7 @@ Feature: Error paths
         And I receive a successful response
         When I submit the "GetValue" transaction
             | OBJECT_1 |
-        Then I should receive an unsuccessful response "error handling success response. value did not match schema:\n1. return: maximum: got 1,000, want 10"
+        Then I should receive an unsuccessful response "error handling success response. value did not match schema:\n1. return: maximum: got 1000, want 10"
 
     Scenario: User configures bad metadata file
         Given I am using metadata file "utils/bad_metadata.json"

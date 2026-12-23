@@ -15,8 +15,9 @@ import (
 	"golang.org/x/text/message"
 )
 
-// errorPrinter formats validation error messages, matching the default used by the jsonschema package.
-var errorPrinter = message.NewPrinter(language.English)
+// errorPrinter formats validation error messages in English. The POSIX variant is used so that numbers are not
+// formatted with digit grouping separators, which the jsonschema package default (plain English) would add.
+var errorPrinter = message.NewPrinter(language.MustParse("en-US-u-va-posix"))
 
 // ValidateErrorsToString converts errors from JSON schema output into readable string. Each line describes a single
 // failed validation rule and the location within the instance at which it failed.
