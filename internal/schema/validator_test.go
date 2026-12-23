@@ -188,8 +188,50 @@ func TestCompileSchema_ComponentNameEscaping(t *testing.T) {
 }
 
 func TestCompileSchema_MissingComponent(t *testing.T) {
-	_, err := CompileSchema("prop", spec.RefProperty("#/components/schemas/Missing"), addressComponents())
-	require.Error(t, err)
+	tests := map[string]struct {
+		ref      string
+		expected string
+	}{
+		"pointer reference": {
+			ref:      "#/components/schemas/Missing",
+			expected: `component schema "Missing" not found`,
+		},
+		"pointer reference with path": {
+			ref:      "#/components/schemas/Missing/properties/street",
+			expected: `component schema "Missing" not found`,
+		},
+		"relative reference": {
+			ref:      "Missing",
+			expected: `component schema "Missing" not found`,
+		},
+		"escaped name": {
+			ref:      "#/components/schemas/a~1b%20c~0d%3F",
+			expected: `component schema "a/b c~d?" not found`,
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := CompileSchema("prop", spec.RefProperty(tt.ref), addressComponents())
+			require.EqualError(t, err, tt.expected)
+		})
+	}
+}
+
+func TestCompileSchema_MissingNestedComponent(t *testing.T) {
+	components := map[string]any{
+		"schemas": map[string]any{
+			"Person": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"home": map[string]any{"$ref": "#/components/schemas/Missing"},
+				},
+			},
+		},
+	}
+
+	_, err := CompileSchema("prop", spec.RefProperty("#/components/schemas/Person"), components)
+	require.EqualError(t, err, `component schema "Missing" not found`)
 }
 
 func TestCompileSchema_InvalidSchemaDetail(t *testing.T) {

@@ -244,12 +244,38 @@ func componentRef(ref string) (string, bool) {
 	return result, true
 }
 
-// formatCompileError adds detail to errors caused by a schema not being valid against its metaschema.
+// formatCompileError adds detail to errors caused by a schema not being valid against its metaschema, and reports
+// references to component schemas that do not exist.
 func formatCompileError(err error) error {
 	var schemaErr *jsonschema.SchemaValidationError
 	if errors.As(err, &schemaErr) {
 		return fmt.Errorf("schema is not a valid JSON schema:\n%s", utils.ValidateErrorsToString(schemaErr.Err))
 	}
 
+	var loadErr *jsonschema.LoadURLError
+	if errors.As(err, &loadErr) {
+		if name, ok := componentName(loadErr.URL); ok {
+			return fmt.Errorf("component schema %q not found", name)
+		}
+	}
+
 	return err
+}
+
+// componentName returns the name of the component schema at the supplied URL. It returns false if the URL is not a
+// component schema URL.
+func componentName(resourceURL string) (string, bool) {
+	escapedName, ok := strings.CutPrefix(resourceURL, baseURL)
+	if !ok {
+		return "", false
+	}
+
+	escapedName, _, _ = strings.Cut(escapedName, "#")
+
+	name, err := url.PathUnescape(escapedName)
+	if err != nil || name == "" {
+		return "", false
+	}
+
+	return name, true
 }
