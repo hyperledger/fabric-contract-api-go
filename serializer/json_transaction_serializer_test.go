@@ -15,7 +15,6 @@ import (
 	"github.com/hyperledger/fabric-contract-api-go/v2/metadata"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xeipuuv/gojsonschema"
 )
 
 // ================================
@@ -46,17 +45,43 @@ func (us usefulStruct) DoNothing() string {
 	return "nothing"
 }
 
-func createGoJSONSchemaSchema(propName string, schema *spec.Schema, components *metadata.ComponentMetadata) *gojsonschema.Schema {
-	combined := make(map[string]interface{})
-	combined["components"] = components
-	combined["properties"] = make(map[string]interface{})
-	combined["properties"].(map[string]interface{})[propName] = schema
+func compileTransaction(t *testing.T, tx metadata.TransactionMetadata, components *metadata.ComponentMetadata) metadata.TransactionMetadata {
+	t.Helper()
 
-	combinedLoader := gojsonschema.NewGoLoader(combined)
+	ccm := metadata.ContractChaincodeMetadata{
+		Contracts: map[string]metadata.ContractMetadata{
+			"contract": {Name: "contract", Transactions: []metadata.TransactionMetadata{tx}},
+		},
+	}
+	if components != nil {
+		ccm.Components = *components
+	}
 
-	gjs, _ := gojsonschema.NewSchema(combinedLoader)
+	require.NoError(t, ccm.CompileSchemas())
 
-	return gjs
+	return ccm.Contracts["contract"].Transactions[0]
+}
+
+func compileParameter(t *testing.T, name string, schema *spec.Schema, components *metadata.ComponentMetadata) metadata.ParameterMetadata {
+	t.Helper()
+
+	tx := metadata.TransactionMetadata{
+		Name:       "tx",
+		Parameters: []metadata.ParameterMetadata{{Name: name, Schema: schema}},
+	}
+
+	return compileTransaction(t, tx, components).Parameters[0]
+}
+
+func compileReturn(t *testing.T, schema *spec.Schema, components *metadata.ComponentMetadata) metadata.ReturnMetadata {
+	t.Helper()
+
+	tx := metadata.TransactionMetadata{
+		Name:    "tx",
+		Returns: metadata.ReturnMetadata{Schema: schema},
+	}
+
+	return compileTransaction(t, tx, components).Returns
 }
 
 func testConvertArgsBasicType(t *testing.T, expected interface{}, str string) {
@@ -201,30 +226,30 @@ func TestConvertArg(t *testing.T) {
 }
 
 func TestValidateAgainstSchema(t *testing.T) {
-	var comparisonSchema *gojsonschema.Schema
+	var paramMetadata metadata.ParameterMetadata
 	var err error
 
 	components := new(metadata.ComponentMetadata)
 
-	comparisonSchema = createGoJSONSchemaSchema("prop", types.BasicTypes[reflect.Uint].GetSchema(), components)
-	err = validateAgainstSchema("prop", reflect.TypeOf(-1), "-1", -1, comparisonSchema)
+	paramMetadata = compileParameter(t, "prop", types.BasicTypes[reflect.Uint].GetSchema(), components)
+	err = paramMetadata.Validate(reflect.TypeOf(-1), "-1", -1)
 	assert.Contains(t, err.Error(), "value did not match schema", "should error when data doesnt match schema")
 
-	comparisonSchema = createGoJSONSchemaSchema("prop", spec.DateTimeProperty(), nil)
+	paramMetadata = compileParameter(t, "prop", spec.DateTimeProperty(), nil)
 	timeObj, _ := time.Parse(time.RFC3339, "2002-10-02T15:00:00Z")
-	err = validateAgainstSchema("prop", types.TimeType, "2002/10/02 15:00:00", timeObj, comparisonSchema)
+	err = paramMetadata.Validate(types.TimeType, "2002/10/02 15:00:00", timeObj)
 	assert.Contains(t, err.Error(), "value did not match schema", "should error for invalid time")
 
-	comparisonSchema = createGoJSONSchemaSchema("prop", types.BasicTypes[reflect.Uint].GetSchema(), components)
-	err = validateAgainstSchema("prop", reflect.TypeOf(10), "10", 10, comparisonSchema)
+	paramMetadata = compileParameter(t, "prop", types.BasicTypes[reflect.Uint].GetSchema(), components)
+	err = paramMetadata.Validate(reflect.TypeOf(10), "10", 10)
 	require.NoError(t, err, "should not error when matches schema")
 
 	expectedStruct := new(simpleStruct)
 	expectedStruct.Prop1 = "hello"
 	bytes, _ := json.Marshal(expectedStruct)
-	schema, _ := metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
-	comparisonSchema = createGoJSONSchemaSchema("prop", schema, components)
-	err = validateAgainstSchema("prop", reflect.TypeOf(expectedStruct), string(bytes), expectedStruct, comparisonSchema)
+	typeSchema, _ := metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
+	paramMetadata = compileParameter(t, "prop", typeSchema, components)
+	err = paramMetadata.Validate(reflect.TypeOf(expectedStruct), string(bytes), expectedStruct)
 	require.NoError(t, err, "should handle struct")
 }
 
@@ -232,8 +257,7 @@ func TestFromString(t *testing.T) {
 	var err error
 	var value reflect.Value
 	var expectedErr error
-	var schema *spec.Schema
-	var compiledSchema *gojsonschema.Schema
+	var typeSchema *spec.Schema
 	var paramMetadata metadata.ParameterMetadata
 
 	serializer := new(JSONSerializer)
@@ -244,12 +268,11 @@ func TestFromString(t *testing.T) {
 	assert.Equal(t, reflect.Value{}, value, "should return an empty reflect value when it errors due to convertArg")
 
 	float := float64(2)
-	schema = spec.Int64Property()
-	schema.Minimum = &float
-	compiledSchema = createGoJSONSchemaSchema("param1", schema, nil)
-	paramMetadata = metadata.ParameterMetadata{Name: "param1", Schema: schema, CompiledSchema: compiledSchema}
+	typeSchema = spec.Int64Property()
+	typeSchema.Minimum = &float
+	paramMetadata = compileParameter(t, "param1", typeSchema, nil)
 	value, err = serializer.FromString("1", reflect.TypeOf(1), &paramMetadata, nil)
-	expectedErr = validateAgainstSchema("param1", reflect.TypeOf(1), "1", 1, compiledSchema)
+	expectedErr = paramMetadata.Validate(reflect.TypeOf(1), "1", 1)
 	require.EqualError(t, err, expectedErr.Error(), "should error when validateAgainstSchema errors")
 	assert.Equal(t, reflect.Value{}, value, "should return an empty reflect value when it errors due to validateAgainstSchema")
 
@@ -260,9 +283,8 @@ func TestFromString(t *testing.T) {
 	expectedStruct := new(simpleStruct)
 	expectedStruct.Prop1 = "hello"
 	components := new(metadata.ComponentMetadata)
-	schema, _ = metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
-	compiledSchema = createGoJSONSchemaSchema("param1", schema, components)
-	paramMetadata = metadata.ParameterMetadata{Name: "param1", Schema: schema, CompiledSchema: compiledSchema}
+	typeSchema, _ = metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
+	paramMetadata = compileParameter(t, "param1", typeSchema, components)
 	value, err = serializer.FromString("{\"prop1\":\"hello\"}", reflect.TypeOf(expectedStruct), &paramMetadata, components)
 	require.NoError(t, err, "should not error when convert args passes and schema passes")
 	assert.Equal(t, reflect.ValueOf(expectedStruct).Interface(), value.Interface(), "should reflect value for converted arg when arg and schema passes")
@@ -272,8 +294,7 @@ func TestToString(t *testing.T) {
 	var err error
 	var value string
 	var expectedErr error
-	var schema *spec.Schema
-	var compiledSchema *gojsonschema.Schema
+	var typeSchema *spec.Schema
 	var returnMetadata metadata.ReturnMetadata
 
 	serializer := new(JSONSerializer)
@@ -299,21 +320,19 @@ func TestToString(t *testing.T) {
 	assert.Equal(t, "2002-10-02T15:00:00Z", value, "should return string version of time in RFC3339 format")
 
 	float := float64(2)
-	schema = spec.Int64Property()
-	schema.Minimum = &float
-	compiledSchema = createGoJSONSchemaSchema("return", schema, nil)
-	returnMetadata = metadata.ReturnMetadata{Schema: schema, CompiledSchema: compiledSchema}
+	typeSchema = spec.Int64Property()
+	typeSchema.Minimum = &float
+	returnMetadata = compileReturn(t, typeSchema, nil)
 	value, err = serializer.ToString(reflect.ValueOf(1), reflect.TypeOf(1), &returnMetadata, nil)
-	expectedErr = validateAgainstSchema("return", reflect.TypeOf(1), "1", 1, compiledSchema)
+	expectedErr = returnMetadata.Validate(reflect.TypeOf(1), "1", 1)
 	require.EqualError(t, err, expectedErr.Error(), "should error when validateAgainstSchema errors")
 	assert.Empty(t, value, "should return an empty string value when it errors due to validateAgainstSchema")
 
 	expectedStruct := new(simpleStruct)
 	expectedStruct.Prop1 = "hello"
 	components := new(metadata.ComponentMetadata)
-	schema, _ = metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
-	compiledSchema = createGoJSONSchemaSchema("return", schema, components)
-	returnMetadata = metadata.ReturnMetadata{Schema: schema, CompiledSchema: compiledSchema}
+	typeSchema, _ = metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
+	returnMetadata = compileReturn(t, typeSchema, components)
 	value, err = serializer.ToString(reflect.ValueOf(expectedStruct), reflect.TypeOf(expectedStruct), &returnMetadata, components)
 	require.NoError(t, err, "should not error when making a string passes and schema passes")
 	assert.JSONEqf(t, "{\"prop1\":\"hello\"}", value, "should return string value when schema passes")

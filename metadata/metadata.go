@@ -12,10 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 
 	"github.com/go-openapi/spec"
-	"github.com/hyperledger/fabric-contract-api-go/v2/internal/utils"
-	"github.com/xeipuuv/gojsonschema"
+	"github.com/hyperledger/fabric-contract-api-go/v2/internal/schema"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // MetadataFolder name of the main folder metadata should be placed in
@@ -58,18 +59,46 @@ func GetJSONSchema() []byte {
 	return contractSchemaJSON
 }
 
+var getCompiledSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	return schema.CompileRawSchema("schema.json", GetJSONSchema())
+})
+
 // ParameterMetadata details about a parameter used for a transaction.
 type ParameterMetadata struct {
-	Description    string               `json:"description,omitempty"`
-	Name           string               `json:"name"`
-	Schema         *spec.Schema         `json:"schema"`
-	CompiledSchema *gojsonschema.Schema `json:"-"`
+	Description string       `json:"description,omitempty"`
+	Name        string       `json:"name"`
+	Schema      *spec.Schema `json:"schema"`
+	validator   *schema.Validator
+}
+
+// Validate checks a parameter value against the parameter's schema. The typ is the Go type of the value, stringValue is
+// its serialized string form, and value is the value itself. The schema must first have been compiled using
+// ContractChaincodeMetadata.CompileSchemas; if it has not, an error is returned. If there is no schema, no validation
+// is performed and nil is returned.
+func (pm *ParameterMetadata) Validate(typ reflect.Type, stringValue string, value any) error {
+	if pm.validator == nil && pm.Schema != nil {
+		return fmt.Errorf("cannot validate parameter %s. Schema has not been compiled", pm.Name)
+	}
+
+	return pm.validator.Validate(typ, stringValue, value)
 }
 
 // ReturnMetadata details about the return type for a transaction
 type ReturnMetadata struct {
-	Schema         *spec.Schema
-	CompiledSchema *gojsonschema.Schema
+	Schema    *spec.Schema
+	validator *schema.Validator
+}
+
+// Validate checks a return value against the return schema. The typ is the Go type of the value, stringValue is its
+// serialized string form, and value is the value itself. The schema must first have been compiled using
+// ContractChaincodeMetadata.CompileSchemas; if it has not, an error is returned. If there is no schema, no validation
+// is performed and nil is returned.
+func (rm *ReturnMetadata) Validate(typ reflect.Type, stringValue string, value any) error {
+	if rm.validator == nil && rm.Schema != nil {
+		return errors.New("cannot validate return value. Schema has not been compiled")
+	}
+
+	return rm.validator.Validate(typ, stringValue, value)
 }
 
 // TransactionMetadata contains information on what makes up a transaction
@@ -185,47 +214,51 @@ func (ccm *ContractChaincodeMetadata) Append(source ContractChaincodeMetadata) {
 	}
 }
 
-// CompileSchemas compile parameter and return schemas for use by gojsonschema.
-// When validating against the compiled schema you will need to make the
-// comparison json have a key of the parameter name for parameters or
-// return for return values e.g {"param1": "value"}. Compilation process
-// resolves references to components
+func compileTransaction(tx TransactionMetadata, contractName string, compiler *schema.Compiler) (TransactionMetadata, error) {
+	for paramIdx, param := range tx.Parameters {
+		if param.Schema == nil {
+			continue
+		}
+
+		validator, err := compiler.Compile(param.Name, param.Schema)
+		if err != nil {
+			return tx, fmt.Errorf("error compiling schema for %s [%s]. %s schema invalid. %s", contractName, tx.Name, param.Name, err.Error())
+		}
+
+		param.validator = validator
+		tx.Parameters[paramIdx] = param
+	}
+
+	if tx.Returns.Schema != nil {
+		validator, err := compiler.Compile("return", tx.Returns.Schema)
+		if err != nil {
+			return tx, fmt.Errorf("error compiling schema for %s [%s]. Return schema invalid. %s", contractName, tx.Name, err.Error())
+		}
+
+		tx.Returns.validator = validator
+	}
+
+	return tx, nil
+}
+
+// CompileSchemas compiles the parameter and return schemas of all transactions, which enables the Validate method of
+// each ParameterMetadata and ReturnMetadata. References to component schemas are resolved during compilation.
+// Schemas are interpreted as JSON Schema draft 2020-12, with keyword forms from earlier drafts converted to their
+// draft 2020-12 equivalents.
 func (ccm *ContractChaincodeMetadata) CompileSchemas() error {
-	compileSchema := func(propName string, schema *spec.Schema, components ComponentMetadata) (*gojsonschema.Schema, error) {
-		combined := make(map[string]interface{})
-		combined["components"] = components
-		combined["properties"] = make(map[string]interface{})
-		combined["properties"].(map[string]interface{})[propName] = schema
-
-		combinedLoader := gojsonschema.NewGoLoader(combined)
-
-		return gojsonschema.NewSchema(combinedLoader)
+	compiler, err := schema.NewCompiler(ccm.Components)
+	if err != nil {
+		return fmt.Errorf("error compiling component schemas. %w", err)
 	}
 
 	for contractName, contract := range ccm.Contracts {
 		for txIdx, tx := range contract.Transactions {
-			for paramIdx, param := range tx.Parameters {
-				gjsSchema, err := compileSchema(param.Name, param.Schema, ccm.Components)
-
-				if err != nil {
-					return fmt.Errorf("error compiling schema for %s [%s]. %s schema invalid. %s", contractName, tx.Name, param.Name, err.Error())
-				}
-
-				param.CompiledSchema = gjsSchema
-				tx.Parameters[paramIdx] = param
+			compiledTx, err := compileTransaction(tx, contractName, compiler)
+			if err != nil {
+				return err
 			}
 
-			if tx.Returns.Schema != nil {
-				gjsSchema, err := compileSchema("return", tx.Returns.Schema, ccm.Components)
-
-				if err != nil {
-					return fmt.Errorf("error compiling schema for %s [%s]. Return schema invalid. %s", contractName, tx.Name, err.Error())
-				}
-
-				tx.Returns.CompiledSchema = gjsSchema
-			}
-
-			contract.Transactions[txIdx] = tx
+			contract.Transactions[txIdx] = compiledTx
 		}
 		ccm.Contracts[contractName] = contract
 	}
@@ -266,21 +299,10 @@ func ReadMetadataFile() (ContractChaincodeMetadata, error) {
 // schema that defines valid metadata structure. If it does not meet the schema it
 // returns an error detailing why
 func ValidateAgainstSchema(metadata ContractChaincodeMetadata) error {
-	metadataBytes, _ := json.Marshal(metadata)
-
-	schemaLoader := gojsonschema.NewBytesLoader(GetJSONSchema())
-	metadataLoader := gojsonschema.NewBytesLoader(metadataBytes)
-
-	schema, _ := gojsonschema.NewSchema(schemaLoader)
-
-	result, err := schema.Validate(metadataLoader)
+	cachedSchema, err := getCompiledSchema()
 	if err != nil {
 		return err
 	}
 
-	if !result.Valid() {
-		return fmt.Errorf("cannot use metadata. Metadata did not match schema:\n%s", utils.ValidateErrorsToString(result.Errors()))
-	}
-
-	return nil
+	return schema.ValidateMetadata(metadata, cachedSchema)
 }

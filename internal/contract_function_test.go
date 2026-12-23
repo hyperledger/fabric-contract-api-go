@@ -14,7 +14,6 @@ import (
 	"github.com/hyperledger/fabric-contract-api-go/v2/serializer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xeipuuv/gojsonschema"
 )
 
 // ================================
@@ -135,17 +134,17 @@ func testHandleResponse(t *testing.T, successReturn reflect.Type, errorReturn bo
 	assert.Equal(t, expectedError, errResp, "should have returned error value from response")
 }
 
-func createGoJSONSchemaSchema(propName string, schema *spec.Schema, components *metadata.ComponentMetadata) *gojsonschema.Schema {
-	combined := make(map[string]interface{})
-	combined["components"] = components
-	combined["properties"] = make(map[string]interface{})
-	combined["properties"].(map[string]interface{})[propName] = schema
+func compileTransaction(t *testing.T, tx metadata.TransactionMetadata) metadata.TransactionMetadata {
+	t.Helper()
 
-	combinedLoader := gojsonschema.NewGoLoader(combined)
+	ccm := metadata.ContractChaincodeMetadata{
+		Contracts: map[string]metadata.ContractMetadata{
+			"contract": {Name: "contract", Transactions: []metadata.TransactionMetadata{tx}},
+		},
+	}
+	require.NoError(t, ccm.CompileSchemas())
 
-	gjs, _ := gojsonschema.NewSchema(combinedLoader)
-
-	return gjs
+	return ccm.Contracts["contract"].Transactions[0]
 }
 
 // ================================
@@ -225,16 +224,15 @@ func TestFormatArgs(t *testing.T) {
 
 	supplementaryMetadata.Parameters = []metadata.ParameterMetadata{
 		{
-			Name:           "param1",
-			Schema:         spec.Int64Property(),
-			CompiledSchema: createGoJSONSchemaSchema("param1", spec.Int64Property(), nil),
+			Name:   "param1",
+			Schema: spec.Int64Property(),
 		},
 		{
-			Name:           "param2",
-			Schema:         spec.Int64Property(),
-			CompiledSchema: createGoJSONSchemaSchema("param1", spec.Int64Property(), nil),
+			Name:   "param2",
+			Schema: spec.Int64Property(),
 		},
 	}
+	supplementaryMetadata = compileTransaction(t, supplementaryMetadata)
 	args, err = fn.formatArgs(ctx, supplementaryMetadata.Parameters, nil, []string{"1", "2"}, serializer)
 	require.NoError(t, err, "should not error for valid values which validates against metadata")
 	assert.Equal(t, 1, args[0].Interface(), "should return converted values validated against metadata")
@@ -552,22 +550,16 @@ func TestCall(t *testing.T) {
 	assert.Equal(t, expectedStr, actualStr, "should return same string as handle response for good function and params")
 	assert.Equal(t, expectedIface, actualIface, "should return same interface as handle response for good function and params")
 
-	combined := make(map[string]interface{})
-	combined["components"] = nil
-	combined["properties"] = make(map[string]interface{})
-	combined["properties"].(map[string]interface{})["param0"] = spec.StringProperty()
-	combined["properties"].(map[string]interface{})["param1"] = spec.StringProperty()
-	combined["properties"].(map[string]interface{})["returns"] = spec.StringProperty()
-	combinedLoader := gojsonschema.NewGoLoader(combined)
-	compiled, _ := gojsonschema.NewSchema(combinedLoader)
-	schema := metadata.TransactionMetadata{}
-	schema.Parameters = []metadata.ParameterMetadata{
-		{Name: "param0", Schema: spec.StringProperty(), CompiledSchema: compiled},
-		{Name: "param1", Schema: spec.StringProperty(), CompiledSchema: compiled},
-	}
-	schema.Returns = metadata.ReturnMetadata{Schema: spec.StringProperty(), CompiledSchema: compiled}
-	expectedStr, expectedIface, expectedErr = testCf.handleResponse([]reflect.Value{reflect.ValueOf("helloworld")}, &schema.Returns, nil, serializer)
-	actualStr, actualIface, actualErr = testCf.Call(ctx, &schema, nil, serializer, "hello", "world")
+	txMetadata := compileTransaction(t, metadata.TransactionMetadata{
+		Name: "tx",
+		Parameters: []metadata.ParameterMetadata{
+			{Name: "param0", Schema: spec.StringProperty()},
+			{Name: "param1", Schema: spec.StringProperty()},
+		},
+		Returns: metadata.ReturnMetadata{Schema: spec.StringProperty()},
+	})
+	expectedStr, expectedIface, expectedErr = testCf.handleResponse([]reflect.Value{reflect.ValueOf("helloworld")}, &txMetadata.Returns, nil, serializer)
+	actualStr, actualIface, actualErr = testCf.Call(ctx, &txMetadata, nil, serializer, "hello", "world")
 	assert.Equal(t, expectedErr, actualErr, "should return same error as handle response for good function with schema")
 	assert.Equal(t, expectedStr, actualStr, "should return same string as handle response for good function and params with schema")
 	assert.Equal(t, expectedIface, actualIface, "should return same interface as handle response for good function and params with schema")

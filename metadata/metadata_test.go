@@ -6,10 +6,12 @@ package metadata
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -17,7 +19,6 @@ import (
 	"github.com/go-openapi/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xeipuuv/gojsonschema"
 )
 
 // ================================
@@ -75,6 +76,16 @@ func TestGetJSONSchema(t *testing.T) {
 	schema := GetJSONSchema()
 
 	assert.Equal(t, expectedSchema, schema, "should return same schema as in file")
+}
+
+func TestGetCompiledSchema(t *testing.T) {
+	s1, err := getCompiledSchema()
+	require.NoError(t, err)
+	require.NotNil(t, s1)
+
+	s2, err := getCompiledSchema()
+	require.NoError(t, err)
+	assert.Same(t, s1, s2, "should return the same cached compiled schema instance")
 }
 
 func TestUnmarshalJSON(t *testing.T) {
@@ -251,9 +262,13 @@ func TestCompileSchemas(t *testing.T) {
 	ccm.Contracts["someContract"] = someContract
 	err = ccm.CompileSchemas()
 	require.NoError(t, err, "should not error on good metadata")
-	validateCompiledSchema(t, "goodParam1", make(map[string]interface{}), ccm.Contracts["someContract"].Transactions[0].Parameters[0].CompiledSchema)
-	validateCompiledSchema(t, "goodParam2", "abc", ccm.Contracts["someContract"].Transactions[0].Parameters[1].CompiledSchema)
-	validateCompiledSchema(t, "return", 1, ccm.Contracts["someContract"].Transactions[0].Returns.CompiledSchema)
+	validateWithSchemaValidator(t, "goodParam1", make(map[string]any), &ccm.Contracts["someContract"].Transactions[0].Parameters[0])
+	validateWithSchemaValidator(t, "goodParam2", "abc", &ccm.Contracts["someContract"].Transactions[0].Parameters[1])
+	validateWithSchemaValidator(t, "return", 1, &ccm.Contracts["someContract"].Transactions[0].Returns)
+	assert.NotNil(t, ccm.Contracts["someContract"].Transactions[0].Parameters[0].validator, "should set parameter validator")
+	assert.NotNil(t, ccm.Contracts["someContract"].Transactions[0].Parameters[1].validator, "should set parameter validator")
+	assert.NotNil(t, ccm.Contracts["someContract"].Transactions[0].Returns.validator, "should set return validator")
+	require.Error(t, ccm.Contracts["someContract"].Transactions[0].Parameters[1].Validate(reflect.TypeOf(1), "1", 1), "should reject value not matching parameter schema")
 
 	someTransaction.Returns = nilReturn
 	someTransaction.Parameters = []ParameterMetadata{goodParameter1, goodParameter2}
@@ -261,22 +276,47 @@ func TestCompileSchemas(t *testing.T) {
 	ccm.Contracts["someContract"] = someContract
 	err = ccm.CompileSchemas()
 	require.NoError(t, err, "should not error on good metadata when return is nil")
-	validateCompiledSchema(t, "goodParam1", make(map[string]interface{}), ccm.Contracts["someContract"].Transactions[0].Parameters[0].CompiledSchema)
-	validateCompiledSchema(t, "goodParam2", "abc", ccm.Contracts["someContract"].Transactions[0].Parameters[1].CompiledSchema)
-	assert.Nil(t, ccm.Contracts["someContract"].Transactions[0].Returns.CompiledSchema, "should set compiled schema nil on no return")
+	validateWithSchemaValidator(t, "goodParam1", make(map[string]any), &ccm.Contracts["someContract"].Transactions[0].Parameters[0])
+	validateWithSchemaValidator(t, "goodParam2", "abc", &ccm.Contracts["someContract"].Transactions[0].Parameters[1])
+	assert.Nil(t, ccm.Contracts["someContract"].Transactions[0].Returns.validator, "should set validator nil on no return")
+
+	nilParameter := ParameterMetadata{
+		Name:   "nilParam",
+		Schema: nil,
+	}
+	someTransaction.Returns = goodReturn
+	someTransaction.Parameters = []ParameterMetadata{nilParameter, goodParameter2}
+	someContract.Transactions[0] = someTransaction
+	ccm.Contracts["someContract"] = someContract
+	err = ccm.CompileSchemas()
+	require.NoError(t, err, "should not error on good metadata when parameter schema is nil")
+	assert.Nil(t, ccm.Contracts["someContract"].Transactions[0].Parameters[0].validator, "should set validator nil on parameter with no schema")
+	require.NoError(t, ccm.Contracts["someContract"].Transactions[0].Parameters[0].Validate(reflect.TypeOf(1), "1", 1), "should not validate parameter with no schema")
+	validateWithSchemaValidator(t, "goodParam2", "abc", &ccm.Contracts["someContract"].Transactions[0].Parameters[1])
 }
 
-func validateCompiledSchema(t *testing.T, propName string, propValue interface{}, compiledSchema *gojsonschema.Schema) {
+func TestValidateUncompiled(t *testing.T) {
+	param := ParameterMetadata{Name: "param", Schema: spec.StringProperty()}
+	require.EqualError(t, param.Validate(reflect.TypeOf("a"), "a", "a"), "cannot validate parameter param. Schema has not been compiled", "should error validating parameter when schema not compiled")
+
+	returns := ReturnMetadata{Schema: spec.StringProperty()}
+	require.EqualError(t, returns.Validate(reflect.TypeOf("a"), "a", "a"), "cannot validate return value. Schema has not been compiled", "should error validating return when schema not compiled")
+
+	noSchemaParam := ParameterMetadata{Name: "param"}
+	require.NoError(t, noSchemaParam.Validate(reflect.TypeOf(1), "1", 1), "should not validate parameter without schema")
+
+	noSchemaReturn := ReturnMetadata{}
+	require.NoError(t, noSchemaReturn.Validate(reflect.TypeOf(1), "1", 1), "should not validate return without schema")
+}
+
+type validatable interface {
+	Validate(typ reflect.Type, stringValue string, value any) error
+}
+
+func validateWithSchemaValidator(t *testing.T, propName string, propValue any, metadata validatable) {
 	t.Helper()
-
-	returnValidator := make(map[string]interface{})
-	returnValidator["return"] = propValue
-
-	toValidateLoader := gojsonschema.NewGoLoader(returnValidator)
-
-	result, _ := compiledSchema.Validate(toValidateLoader)
-
-	assert.True(t, result.Valid(), "should validate for %s compiled schema", propName)
+	err := metadata.Validate(reflect.TypeOf(propValue), fmt.Sprint(propValue), propValue)
+	require.NoError(t, err, "should validate for %s compiled schema", propName)
 }
 
 func TestReadMetadataFile(t *testing.T) {
@@ -337,7 +377,7 @@ func TestValidateAgainstSchema(t *testing.T) {
 
 	t.Run("Error on empty metadata", func(t *testing.T) {
 		err := ValidateAgainstSchema(ContractChaincodeMetadata{})
-		require.EqualError(t, err, "cannot use metadata. Metadata did not match schema:\n1. (root): info is required\n2. contracts: Invalid type. Expected: object, given: null", "should error when metadata given does not match schema")
+		require.EqualError(t, err, "cannot use metadata. Metadata did not match schema:\n1. (root): missing property 'info'\n2. contracts: got null, want object", "should error when metadata given does not match schema")
 	})
 
 	t.Run("Valid metadata", func(t *testing.T) {
@@ -346,6 +386,43 @@ func TestValidateAgainstSchema(t *testing.T) {
 
 		err = ValidateAgainstSchema(metadata)
 		require.NoError(t, err, "should not error for valid metadata")
+	})
+
+	t.Run("Valid component property schema", func(t *testing.T) {
+		metadata, err := ReadMetadataFile()
+		require.NoError(t, err)
+
+		metadata.Components.Schemas = map[string]ObjectMetadata{
+			"Asset": {
+				ID: "Asset",
+				Properties: map[string]spec.Schema{
+					"name":  *spec.StringProperty(),
+					"owner": *spec.RefSchema("Owner"),
+				},
+			},
+		}
+
+		err = ValidateAgainstSchema(metadata)
+		require.NoError(t, err, "should not error for valid component property schema")
+	})
+
+	t.Run("Error on invalid component property schema", func(t *testing.T) {
+		metadata, err := ReadMetadataFile()
+		require.NoError(t, err)
+
+		invalidLength := int64(-1)
+		metadata.Components.Schemas = map[string]ObjectMetadata{
+			"Asset": {
+				ID: "Asset",
+				Properties: map[string]spec.Schema{
+					"name": {SchemaProps: spec.SchemaProps{MinLength: &invalidLength}},
+				},
+			},
+		}
+
+		err = ValidateAgainstSchema(metadata)
+		require.ErrorContains(t, err, "cannot use metadata. Metadata did not match schema:", "should error for invalid component property schema")
+		require.ErrorContains(t, err, "components/schemas/Asset/properties/name/minLength", "should report location of invalid component property schema")
 	})
 }
 
