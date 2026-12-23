@@ -34,8 +34,8 @@ func (js *JSONSerializer) FromString(param string, fieldType reflect.Type, param
 		return reflect.Value{}, err
 	}
 
-	if paramMetadata != nil && paramMetadata.Validator != nil {
-		err := paramMetadata.Validator.Validate(paramMetadata.Name, fieldType, param, converted.Interface())
+	if paramMetadata != nil {
+		err := paramMetadata.Validate(fieldType, param, converted.Interface())
 
 		if err != nil {
 			return reflect.Value{}, err
@@ -69,8 +69,8 @@ func (js *JSONSerializer) ToString(result reflect.Value, resultType reflect.Type
 			str = fmt.Sprint(result.Interface())
 		}
 
-		if returns != nil && returns.Validator != nil {
-			err := returns.Validator.Validate("return", resultType, str, result.Interface())
+		if returns != nil {
+			err := returns.Validate(resultType, str, result.Interface())
 
 			if err != nil {
 				return "", err

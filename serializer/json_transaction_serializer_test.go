@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/go-openapi/spec"
-	"github.com/hyperledger/fabric-contract-api-go/v2/internal/schema"
 	"github.com/hyperledger/fabric-contract-api-go/v2/internal/types"
 	"github.com/hyperledger/fabric-contract-api-go/v2/metadata"
 	"github.com/stretchr/testify/assert"
@@ -44,6 +43,45 @@ type usefulStruct struct {
 
 func (us usefulStruct) DoNothing() string {
 	return "nothing"
+}
+
+func compileTransaction(t *testing.T, tx metadata.TransactionMetadata, components *metadata.ComponentMetadata) metadata.TransactionMetadata {
+	t.Helper()
+
+	ccm := metadata.ContractChaincodeMetadata{
+		Contracts: map[string]metadata.ContractMetadata{
+			"contract": {Name: "contract", Transactions: []metadata.TransactionMetadata{tx}},
+		},
+	}
+	if components != nil {
+		ccm.Components = *components
+	}
+
+	require.NoError(t, ccm.CompileSchemas())
+
+	return ccm.Contracts["contract"].Transactions[0]
+}
+
+func compileParameter(t *testing.T, name string, schema *spec.Schema, components *metadata.ComponentMetadata) metadata.ParameterMetadata {
+	t.Helper()
+
+	tx := metadata.TransactionMetadata{
+		Name:       "tx",
+		Parameters: []metadata.ParameterMetadata{{Name: name, Schema: schema}},
+	}
+
+	return compileTransaction(t, tx, components).Parameters[0]
+}
+
+func compileReturn(t *testing.T, schema *spec.Schema, components *metadata.ComponentMetadata) metadata.ReturnMetadata {
+	t.Helper()
+
+	tx := metadata.TransactionMetadata{
+		Name:    "tx",
+		Returns: metadata.ReturnMetadata{Schema: schema},
+	}
+
+	return compileTransaction(t, tx, components).Returns
 }
 
 func testConvertArgsBasicType(t *testing.T, expected interface{}, str string) {
@@ -188,34 +226,30 @@ func TestConvertArg(t *testing.T) {
 }
 
 func TestValidateAgainstSchema(t *testing.T) {
-	var validator metadata.SchemaValidator
+	var paramMetadata metadata.ParameterMetadata
 	var err error
 
 	components := new(metadata.ComponentMetadata)
 
-	validator, err = schema.CompileSchema("prop", types.BasicTypes[reflect.Uint].GetSchema(), components)
-	require.NoError(t, err)
-	err = validator.Validate("prop", reflect.TypeOf(-1), "-1", -1)
+	paramMetadata = compileParameter(t, "prop", types.BasicTypes[reflect.Uint].GetSchema(), components)
+	err = paramMetadata.Validate(reflect.TypeOf(-1), "-1", -1)
 	assert.Contains(t, err.Error(), "value did not match schema", "should error when data doesnt match schema")
 
-	validator, err = schema.CompileSchema("prop", spec.DateTimeProperty(), nil)
-	require.NoError(t, err)
+	paramMetadata = compileParameter(t, "prop", spec.DateTimeProperty(), nil)
 	timeObj, _ := time.Parse(time.RFC3339, "2002-10-02T15:00:00Z")
-	err = validator.Validate("prop", types.TimeType, "2002/10/02 15:00:00", timeObj)
+	err = paramMetadata.Validate(types.TimeType, "2002/10/02 15:00:00", timeObj)
 	assert.Contains(t, err.Error(), "value did not match schema", "should error for invalid time")
 
-	validator, err = schema.CompileSchema("prop", types.BasicTypes[reflect.Uint].GetSchema(), components)
-	require.NoError(t, err)
-	err = validator.Validate("prop", reflect.TypeOf(10), "10", 10)
+	paramMetadata = compileParameter(t, "prop", types.BasicTypes[reflect.Uint].GetSchema(), components)
+	err = paramMetadata.Validate(reflect.TypeOf(10), "10", 10)
 	require.NoError(t, err, "should not error when matches schema")
 
 	expectedStruct := new(simpleStruct)
 	expectedStruct.Prop1 = "hello"
 	bytes, _ := json.Marshal(expectedStruct)
 	typeSchema, _ := metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
-	validator, err = schema.CompileSchema("prop", typeSchema, components)
-	require.NoError(t, err)
-	err = validator.Validate("prop", reflect.TypeOf(expectedStruct), string(bytes), expectedStruct)
+	paramMetadata = compileParameter(t, "prop", typeSchema, components)
+	err = paramMetadata.Validate(reflect.TypeOf(expectedStruct), string(bytes), expectedStruct)
 	require.NoError(t, err, "should handle struct")
 }
 
@@ -224,7 +258,6 @@ func TestFromString(t *testing.T) {
 	var value reflect.Value
 	var expectedErr error
 	var typeSchema *spec.Schema
-	var validator metadata.SchemaValidator
 	var paramMetadata metadata.ParameterMetadata
 
 	serializer := new(JSONSerializer)
@@ -237,11 +270,9 @@ func TestFromString(t *testing.T) {
 	float := float64(2)
 	typeSchema = spec.Int64Property()
 	typeSchema.Minimum = &float
-	validator, err = schema.CompileSchema("param1", typeSchema, nil)
-	require.NoError(t, err)
-	paramMetadata = metadata.ParameterMetadata{Name: "param1", Schema: typeSchema, Validator: validator}
+	paramMetadata = compileParameter(t, "param1", typeSchema, nil)
 	value, err = serializer.FromString("1", reflect.TypeOf(1), &paramMetadata, nil)
-	expectedErr = validator.Validate("param1", reflect.TypeOf(1), "1", 1)
+	expectedErr = paramMetadata.Validate(reflect.TypeOf(1), "1", 1)
 	require.EqualError(t, err, expectedErr.Error(), "should error when validateAgainstSchema errors")
 	assert.Equal(t, reflect.Value{}, value, "should return an empty reflect value when it errors due to validateAgainstSchema")
 
@@ -253,9 +284,7 @@ func TestFromString(t *testing.T) {
 	expectedStruct.Prop1 = "hello"
 	components := new(metadata.ComponentMetadata)
 	typeSchema, _ = metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
-	validator, err = schema.CompileSchema("param1", typeSchema, components)
-	require.NoError(t, err)
-	paramMetadata = metadata.ParameterMetadata{Name: "param1", Schema: typeSchema, Validator: validator}
+	paramMetadata = compileParameter(t, "param1", typeSchema, components)
 	value, err = serializer.FromString("{\"prop1\":\"hello\"}", reflect.TypeOf(expectedStruct), &paramMetadata, components)
 	require.NoError(t, err, "should not error when convert args passes and schema passes")
 	assert.Equal(t, reflect.ValueOf(expectedStruct).Interface(), value.Interface(), "should reflect value for converted arg when arg and schema passes")
@@ -266,7 +295,6 @@ func TestToString(t *testing.T) {
 	var value string
 	var expectedErr error
 	var typeSchema *spec.Schema
-	var validator metadata.SchemaValidator
 	var returnMetadata metadata.ReturnMetadata
 
 	serializer := new(JSONSerializer)
@@ -294,11 +322,9 @@ func TestToString(t *testing.T) {
 	float := float64(2)
 	typeSchema = spec.Int64Property()
 	typeSchema.Minimum = &float
-	validator, err = schema.CompileSchema("return", typeSchema, nil)
-	require.NoError(t, err)
-	returnMetadata = metadata.ReturnMetadata{Schema: typeSchema, Validator: validator}
+	returnMetadata = compileReturn(t, typeSchema, nil)
 	value, err = serializer.ToString(reflect.ValueOf(1), reflect.TypeOf(1), &returnMetadata, nil)
-	expectedErr = validator.Validate("return", reflect.TypeOf(1), "1", 1)
+	expectedErr = returnMetadata.Validate(reflect.TypeOf(1), "1", 1)
 	require.EqualError(t, err, expectedErr.Error(), "should error when validateAgainstSchema errors")
 	assert.Empty(t, value, "should return an empty string value when it errors due to validateAgainstSchema")
 
@@ -306,9 +332,7 @@ func TestToString(t *testing.T) {
 	expectedStruct.Prop1 = "hello"
 	components := new(metadata.ComponentMetadata)
 	typeSchema, _ = metadata.GetSchema(reflect.TypeOf(expectedStruct), components)
-	validator, err = schema.CompileSchema("return", typeSchema, components)
-	require.NoError(t, err)
-	returnMetadata = metadata.ReturnMetadata{Schema: typeSchema, Validator: validator}
+	returnMetadata = compileReturn(t, typeSchema, components)
 	value, err = serializer.ToString(reflect.ValueOf(expectedStruct), reflect.TypeOf(expectedStruct), &returnMetadata, components)
 	require.NoError(t, err, "should not error when making a string passes and schema passes")
 	assert.JSONEqf(t, "{\"prop1\":\"hello\"}", value, "should return string value when schema passes")

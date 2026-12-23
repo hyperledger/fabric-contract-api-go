@@ -64,6 +64,24 @@ func TestValidateErrorsToString(t *testing.T) {
 		"age": "invalid",
 	})
 	assert.Equal(t, "1. (root): missing property 'name'\n2. age: got string, want integer", ValidateErrorsToString(valErr2))
+
+	// Error within a single-cause $ref to another resource retains its specific message
+	_ = c.AddResource("http://example/address.json", map[string]any{
+		"type":     "object",
+		"required": []any{"street"},
+	})
+	_ = c.AddResource("http://example/person.json", map[string]any{
+		"properties": map[string]any{
+			"home": map[string]any{"$ref": "address.json"},
+		},
+	})
+	sch3, err := c.Compile("http://example/person.json")
+	require.NoError(t, err)
+
+	valErr3 := sch3.Validate(map[string]any{
+		"home": map[string]any{},
+	})
+	assert.Equal(t, "1. home: missing property 'street'", ValidateErrorsToString(valErr3))
 }
 
 func TestStringInSlice(t *testing.T) {

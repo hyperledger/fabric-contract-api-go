@@ -37,7 +37,7 @@ func TestCompileSchema_Basic(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := v.Validate("prop", tt.typ, tt.stringValue, tt.obj)
+			err := v.Validate(tt.typ, tt.stringValue, tt.obj)
 			if tt.errContains != "" {
 				require.ErrorContains(t, err, tt.errContains)
 			} else {
@@ -69,7 +69,7 @@ func TestCompileSchema_Time(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := v.Validate("prop", reflect.TypeOf(time.Time{}), tt.stringValue, now)
+			err := v.Validate(reflect.TypeOf(time.Time{}), tt.stringValue, now)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
@@ -81,56 +81,140 @@ func TestCompileSchema_Time(t *testing.T) {
 
 func TestCompileSchema_NilValidator(t *testing.T) {
 	t.Run("nil validator returns no error", func(t *testing.T) {
-		var v *jsonSchemaValidator
-		err := v.Validate("prop", reflect.TypeOf(""), "", "")
+		var v *Validator
+		err := v.Validate(reflect.TypeOf(""), "", "")
 		require.NoError(t, err)
 	})
 }
 
-func TestCompileSchema_WithComponents(t *testing.T) {
-	components := map[string]any{
+func addressComponents() map[string]any {
+	return map[string]any{
 		"schemas": map[string]any{
 			"Address": map[string]any{
+				"$id":  "Address",
 				"type": "object",
 				"properties": map[string]any{
 					"street": map[string]any{"type": "string"},
 				},
-				"required": []string{"street"},
+				"required":             []string{"street"},
+				"additionalProperties": false,
+			},
+			"Person": map[string]any{
+				"$id":  "Person",
+				"type": "object",
+				"properties": map[string]any{
+					"home": map[string]any{"$ref": "#/components/schemas/Address"},
+					"work": map[string]any{"$ref": "Address"},
+				},
+				"additionalProperties": false,
 			},
 		},
 	}
+}
 
-	propSchema := spec.RefProperty("http://fabric/Address")
-	v, err := CompileSchema("address", propSchema, components)
-	require.NoError(t, err)
+func TestCompileSchema_WithComponents(t *testing.T) {
+	structType := reflect.TypeOf(struct{}{})
 
 	tests := map[string]struct {
-		value       map[string]any
+		ref         string
 		stringValue string
-		wantErr     bool
+		errContains string
 	}{
-		"valid address": {
-			value:       map[string]any{"street": "Main St"},
+		"pointer reference valid": {
+			ref:         "#/components/schemas/Address",
 			stringValue: `{"street":"Main St"}`,
-			wantErr:     false,
 		},
-		"invalid address": {
-			value:       map[string]any{"number": 123},
+		"pointer reference invalid": {
+			ref:         "#/components/schemas/Address",
 			stringValue: `{"number":123}`,
-			wantErr:     true,
+			errContains: "address: missing property 'street'",
+		},
+		"relative reference valid": {
+			ref:         "Address",
+			stringValue: `{"street":"Main St"}`,
+		},
+		"relative reference invalid": {
+			ref:         "Address",
+			stringValue: `{"number":123}`,
+			errContains: "address: missing property 'street'",
+		},
+		"pointer into component valid": {
+			ref:         "#/components/schemas/Address/properties/street",
+			stringValue: `"Main St"`,
+		},
+		"nested pointer reference valid": {
+			ref:         "#/components/schemas/Person",
+			stringValue: `{"home":{"street":"Main St"},"work":{"street":"High St"}}`,
+		},
+		"nested pointer reference invalid": {
+			ref:         "#/components/schemas/Person",
+			stringValue: `{"home":{"street":1}}`,
+			errContains: "address/home/street: got number, want string",
+		},
+		"nested relative reference invalid": {
+			ref:         "#/components/schemas/Person",
+			stringValue: `{"work":{"street":1}}`,
+			errContains: "address/work/street: got number, want string",
 		},
 	}
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := v.Validate("address", reflect.TypeOf(tt.value), tt.stringValue, tt.value)
-			if tt.wantErr {
-				require.Error(t, err)
+			v, err := CompileSchema("address", spec.RefProperty(tt.ref), addressComponents())
+			require.NoError(t, err)
+
+			err = v.Validate(structType, tt.stringValue, nil)
+			if tt.errContains != "" {
+				require.ErrorContains(t, err, tt.errContains)
 			} else {
 				require.NoError(t, err)
 			}
 		})
 	}
+}
+
+func TestCompileSchema_ComponentNameEscaping(t *testing.T) {
+	components := map[string]any{
+		"schemas": map[string]any{
+			"a/b c~d?": map[string]any{"type": "string"},
+		},
+	}
+
+	v, err := CompileSchema("prop", spec.RefProperty("#/components/schemas/a~1b%20c~0d%3F"), components)
+	require.NoError(t, err)
+
+	require.NoError(t, v.Validate(reflect.TypeOf(""), "x", "x"))
+	require.ErrorContains(t, v.Validate(reflect.TypeOf(1), "1", 1), "prop: got number, want string")
+}
+
+func TestCompileSchema_MissingComponent(t *testing.T) {
+	_, err := CompileSchema("prop", spec.RefProperty("#/components/schemas/Missing"), addressComponents())
+	require.Error(t, err)
+}
+
+func TestCompileSchema_InvalidSchemaDetail(t *testing.T) {
+	var invalid spec.Schema
+	require.NoError(t, invalid.UnmarshalJSON([]byte(`{"type":"string","minLength":-1}`)))
+
+	_, err := CompileSchema("prop", &invalid, nil)
+	require.ErrorContains(t, err, "schema is not a valid JSON schema")
+	require.ErrorContains(t, err, "properties/prop/minLength")
+}
+
+func TestCompiler_SharedComponents(t *testing.T) {
+	compiler, err := NewCompiler(addressComponents())
+	require.NoError(t, err)
+
+	first, err := compiler.Compile("first", spec.RefProperty("#/components/schemas/Address"))
+	require.NoError(t, err)
+	second, err := compiler.Compile("second", spec.RefProperty("#/components/schemas/Person"))
+	require.NoError(t, err)
+
+	structType := reflect.TypeOf(struct{}{})
+	require.NoError(t, first.Validate(structType, `{"street":"Main St"}`, nil))
+	require.ErrorContains(t, first.Validate(structType, `{}`, nil), "first: missing property 'street'")
+	require.NoError(t, second.Validate(structType, `{"home":{"street":"Main St"}}`, nil))
+	require.ErrorContains(t, second.Validate(structType, `{"home":{}}`, nil), "second/home: missing property 'street'")
 }
 
 type samplePerson struct {
@@ -178,7 +262,7 @@ func TestCompileSchema_Struct(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := v.Validate("person", tt.typ, tt.stringValue, tt.obj)
+			err := v.Validate(tt.typ, tt.stringValue, tt.obj)
 			if tt.errContains != "" {
 				require.ErrorContains(t, err, tt.errContains)
 			} else {
@@ -193,7 +277,7 @@ func TestCompileSchema_NilType(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("nil type returns no error", func(t *testing.T) {
-		err := v.Validate("prop", nil, "", nil)
+		err := v.Validate(nil, "", nil)
 		require.NoError(t, err)
 	})
 }

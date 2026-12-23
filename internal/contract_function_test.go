@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/go-openapi/spec"
-	"github.com/hyperledger/fabric-contract-api-go/v2/internal/schema"
 	metadata "github.com/hyperledger/fabric-contract-api-go/v2/metadata"
 	"github.com/hyperledger/fabric-contract-api-go/v2/serializer"
 	"github.com/stretchr/testify/assert"
@@ -135,6 +134,19 @@ func testHandleResponse(t *testing.T, successReturn reflect.Type, errorReturn bo
 	assert.Equal(t, expectedError, errResp, "should have returned error value from response")
 }
 
+func compileTransaction(t *testing.T, tx metadata.TransactionMetadata) metadata.TransactionMetadata {
+	t.Helper()
+
+	ccm := metadata.ContractChaincodeMetadata{
+		Contracts: map[string]metadata.ContractMetadata{
+			"contract": {Name: "contract", Transactions: []metadata.TransactionMetadata{tx}},
+		},
+	}
+	require.NoError(t, ccm.CompileSchemas())
+
+	return ccm.Contracts["contract"].Transactions[0]
+}
+
 // ================================
 // Tests
 // ================================
@@ -210,22 +222,17 @@ func TestFormatArgs(t *testing.T) {
 	assert.Equal(t, 1, args[0].Interface(), "should return converted values")
 	assert.Equal(t, 2, args[1].Interface(), "should return converted values")
 
-	v1, err1 := schema.CompileSchema("param1", spec.Int64Property(), nil)
-	require.NoError(t, err1)
-	v2, err2 := schema.CompileSchema("param2", spec.Int64Property(), nil)
-	require.NoError(t, err2)
 	supplementaryMetadata.Parameters = []metadata.ParameterMetadata{
 		{
-			Name:      "param1",
-			Schema:    spec.Int64Property(),
-			Validator: v1,
+			Name:   "param1",
+			Schema: spec.Int64Property(),
 		},
 		{
-			Name:      "param2",
-			Schema:    spec.Int64Property(),
-			Validator: v2,
+			Name:   "param2",
+			Schema: spec.Int64Property(),
 		},
 	}
+	supplementaryMetadata = compileTransaction(t, supplementaryMetadata)
 	args, err = fn.formatArgs(ctx, supplementaryMetadata.Parameters, nil, []string{"1", "2"}, serializer)
 	require.NoError(t, err, "should not error for valid values which validates against metadata")
 	assert.Equal(t, 1, args[0].Interface(), "should return converted values validated against metadata")
@@ -543,19 +550,14 @@ func TestCall(t *testing.T) {
 	assert.Equal(t, expectedStr, actualStr, "should return same string as handle response for good function and params")
 	assert.Equal(t, expectedIface, actualIface, "should return same interface as handle response for good function and params")
 
-	compiled, err := schema.CompileProperties(map[string]*spec.Schema{
-		"param0":  spec.StringProperty(),
-		"param1":  spec.StringProperty(),
-		"returns": spec.StringProperty(),
-	}, nil)
-	require.NoError(t, err)
-
-	txMetadata := metadata.TransactionMetadata{}
-	txMetadata.Parameters = []metadata.ParameterMetadata{
-		{Name: "param0", Schema: spec.StringProperty(), Validator: compiled},
-		{Name: "param1", Schema: spec.StringProperty(), Validator: compiled},
-	}
-	txMetadata.Returns = metadata.ReturnMetadata{Schema: spec.StringProperty(), Validator: compiled}
+	txMetadata := compileTransaction(t, metadata.TransactionMetadata{
+		Name: "tx",
+		Parameters: []metadata.ParameterMetadata{
+			{Name: "param0", Schema: spec.StringProperty()},
+			{Name: "param1", Schema: spec.StringProperty()},
+		},
+		Returns: metadata.ReturnMetadata{Schema: spec.StringProperty()},
+	})
 	expectedStr, expectedIface, expectedErr = testCf.handleResponse([]reflect.Value{reflect.ValueOf("helloworld")}, &txMetadata.Returns, nil, serializer)
 	actualStr, actualIface, actualErr = testCf.Call(ctx, &txMetadata, nil, serializer, "hello", "world")
 	assert.Equal(t, expectedErr, actualErr, "should return same error as handle response for good function with schema")

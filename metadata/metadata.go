@@ -63,23 +63,32 @@ var getCompiledSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
 	return schema.CompileRawSchema("schema.json", GetJSONSchema())
 })
 
-// SchemaValidator validates a property value against a compiled schema.
-type SchemaValidator interface {
-	Validate(propName string, typ reflect.Type, stringValue string, obj any) error
-}
-
 // ParameterMetadata details about a parameter used for a transaction.
 type ParameterMetadata struct {
-	Description string          `json:"description,omitempty"`
-	Name        string          `json:"name"`
-	Schema      *spec.Schema    `json:"schema"`
-	Validator   SchemaValidator `json:"-"`
+	Description string       `json:"description,omitempty"`
+	Name        string       `json:"name"`
+	Schema      *spec.Schema `json:"schema"`
+	validator   *schema.Validator
+}
+
+// Validate checks a parameter value against the parameter's schema. The typ is the Go type of the value, stringValue is
+// its serialized string form, and value is the value itself. The schema must first have been compiled using
+// ContractChaincodeMetadata.CompileSchemas; if it has not, no validation is performed and nil is returned.
+func (pm *ParameterMetadata) Validate(typ reflect.Type, stringValue string, value any) error {
+	return pm.validator.Validate(typ, stringValue, value)
 }
 
 // ReturnMetadata details about the return type for a transaction
 type ReturnMetadata struct {
 	Schema    *spec.Schema
-	Validator SchemaValidator `json:"-"`
+	validator *schema.Validator
+}
+
+// Validate checks a return value against the return schema. The typ is the Go type of the value, stringValue is its
+// serialized string form, and value is the value itself. The schema must first have been compiled using
+// ContractChaincodeMetadata.CompileSchemas; if it has not, no validation is performed and nil is returned.
+func (rm *ReturnMetadata) Validate(typ reflect.Type, stringValue string, value any) error {
+	return rm.validator.Validate(typ, stringValue, value)
 }
 
 // TransactionMetadata contains information on what makes up a transaction
@@ -195,36 +204,42 @@ func (ccm *ContractChaincodeMetadata) Append(source ContractChaincodeMetadata) {
 	}
 }
 
-func compileTransaction(tx TransactionMetadata, contractName string, components ComponentMetadata) (TransactionMetadata, error) {
+func compileTransaction(tx TransactionMetadata, contractName string, compiler *schema.Compiler) (TransactionMetadata, error) {
 	for paramIdx, param := range tx.Parameters {
-		validator, err := schema.CompileSchema(param.Name, param.Schema, components)
+		validator, err := compiler.Compile(param.Name, param.Schema)
 		if err != nil {
 			return tx, fmt.Errorf("error compiling schema for %s [%s]. %s schema invalid. %s", contractName, tx.Name, param.Name, err.Error())
 		}
 
-		param.Validator = validator
+		param.validator = validator
 		tx.Parameters[paramIdx] = param
 	}
 
 	if tx.Returns.Schema != nil {
-		validator, err := schema.CompileSchema("return", tx.Returns.Schema, components)
+		validator, err := compiler.Compile("return", tx.Returns.Schema)
 		if err != nil {
 			return tx, fmt.Errorf("error compiling schema for %s [%s]. Return schema invalid. %s", contractName, tx.Name, err.Error())
 		}
 
-		tx.Returns.Validator = validator
+		tx.Returns.validator = validator
 	}
 
 	return tx, nil
 }
 
-// CompileSchemas compiles parameter and return schemas for use by the schema validator. When validating against the
-// compiled schema you will need to make the comparison json have a key of the parameter name for parameters or return
-// for return values e.g {"param1": "value"}. The compilation process resolves references to components
+// CompileSchemas compiles the parameter and return schemas of all transactions, which enables the Validate method of
+// each ParameterMetadata and ReturnMetadata. References to component schemas are resolved during compilation.
+// Schemas are interpreted as JSON Schema draft 2020-12, with keyword forms from earlier drafts converted to their
+// draft 2020-12 equivalents.
 func (ccm *ContractChaincodeMetadata) CompileSchemas() error {
+	compiler, err := schema.NewCompiler(ccm.Components)
+	if err != nil {
+		return fmt.Errorf("error compiling component schemas. %w", err)
+	}
+
 	for contractName, contract := range ccm.Contracts {
 		for txIdx, tx := range contract.Transactions {
-			compiledTx, err := compileTransaction(tx, contractName, ccm.Components)
+			compiledTx, err := compileTransaction(tx, contractName, compiler)
 			if err != nil {
 				return err
 			}

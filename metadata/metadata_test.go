@@ -262,9 +262,13 @@ func TestCompileSchemas(t *testing.T) {
 	ccm.Contracts["someContract"] = someContract
 	err = ccm.CompileSchemas()
 	require.NoError(t, err, "should not error on good metadata")
-	validateWithSchemaValidator(t, "goodParam1", make(map[string]any), ccm.Contracts["someContract"].Transactions[0].Parameters[0].Validator)
-	validateWithSchemaValidator(t, "goodParam2", "abc", ccm.Contracts["someContract"].Transactions[0].Parameters[1].Validator)
-	validateWithSchemaValidator(t, "return", 1, ccm.Contracts["someContract"].Transactions[0].Returns.Validator)
+	validateWithSchemaValidator(t, "goodParam1", make(map[string]any), &ccm.Contracts["someContract"].Transactions[0].Parameters[0])
+	validateWithSchemaValidator(t, "goodParam2", "abc", &ccm.Contracts["someContract"].Transactions[0].Parameters[1])
+	validateWithSchemaValidator(t, "return", 1, &ccm.Contracts["someContract"].Transactions[0].Returns)
+	assert.NotNil(t, ccm.Contracts["someContract"].Transactions[0].Parameters[0].validator, "should set parameter validator")
+	assert.NotNil(t, ccm.Contracts["someContract"].Transactions[0].Parameters[1].validator, "should set parameter validator")
+	assert.NotNil(t, ccm.Contracts["someContract"].Transactions[0].Returns.validator, "should set return validator")
+	require.Error(t, ccm.Contracts["someContract"].Transactions[0].Parameters[1].Validate(reflect.TypeOf(1), "1", 1), "should reject value not matching parameter schema")
 
 	someTransaction.Returns = nilReturn
 	someTransaction.Parameters = []ParameterMetadata{goodParameter1, goodParameter2}
@@ -272,16 +276,27 @@ func TestCompileSchemas(t *testing.T) {
 	ccm.Contracts["someContract"] = someContract
 	err = ccm.CompileSchemas()
 	require.NoError(t, err, "should not error on good metadata when return is nil")
-	validateWithSchemaValidator(t, "goodParam1", make(map[string]any), ccm.Contracts["someContract"].Transactions[0].Parameters[0].Validator)
-	validateWithSchemaValidator(t, "goodParam2", "abc", ccm.Contracts["someContract"].Transactions[0].Parameters[1].Validator)
-	assert.Nil(t, ccm.Contracts["someContract"].Transactions[0].Returns.Validator, "should set validator nil on no return")
+	validateWithSchemaValidator(t, "goodParam1", make(map[string]any), &ccm.Contracts["someContract"].Transactions[0].Parameters[0])
+	validateWithSchemaValidator(t, "goodParam2", "abc", &ccm.Contracts["someContract"].Transactions[0].Parameters[1])
+	assert.Nil(t, ccm.Contracts["someContract"].Transactions[0].Returns.validator, "should set validator nil on no return")
 }
 
-func validateWithSchemaValidator(t *testing.T, propName string, propValue any, validator SchemaValidator) {
+func TestValidateUncompiled(t *testing.T) {
+	param := ParameterMetadata{Name: "param", Schema: spec.StringProperty()}
+	require.NoError(t, param.Validate(reflect.TypeOf(1), "1", 1), "should not validate parameter when schema not compiled")
+
+	returns := ReturnMetadata{Schema: spec.StringProperty()}
+	require.NoError(t, returns.Validate(reflect.TypeOf(1), "1", 1), "should not validate return when schema not compiled")
+}
+
+type validatable interface {
+	Validate(typ reflect.Type, stringValue string, value any) error
+}
+
+func validateWithSchemaValidator(t *testing.T, propName string, propValue any, metadata validatable) {
 	t.Helper()
-	require.NotNil(t, validator)
-	err := validator.Validate(propName, reflect.TypeOf(propValue), fmt.Sprint(propValue), propValue)
-	assert.NoError(t, err, "should validate for %s compiled schema", propName)
+	err := metadata.Validate(reflect.TypeOf(propValue), fmt.Sprint(propValue), propValue)
+	require.NoError(t, err, "should validate for %s compiled schema", propName)
 }
 
 func TestReadMetadataFile(t *testing.T) {
